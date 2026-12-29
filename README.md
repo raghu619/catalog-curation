@@ -12,7 +12,9 @@ That filter only works if every product carries **clean metadata**. StyleSense g
 
 > Where does the metadata a RAG filter depends on actually come from, and can it be trusted?
 
-This project answers that for one field, **product category**, using the data-curation techniques from Week 6 of the LLM Engineering course (originally applied there to Amazon price prediction). It is also the curated training set for fine-tuning a category classifier later.
+This project answers that for one field, **product category**, using the data-curation techniques from Week 6 of the LLM Engineering course (originally applied there to Amazon price prediction). It is also the training set for the models in Parts 3 to 5.
+
+**Where it ended up:** a small open model, Llama 3.2 3B, fine-tuned on this dataset, puts **76.3%** of unseen products in the right category out of 141. Before training it got 22.1%. See [Part 5](#part-5-fine-tuning-a-small-open-llm).
 
 ## Task
 
@@ -77,6 +79,8 @@ jupyter notebook 01_curation.ipynb   # Part 1: curation
 jupyter notebook 02_rewrite.ipynb    # Part 2: LLM rewrite
 jupyter notebook 03_baselines.ipynb  # Part 3: baselines (no API key, about 3 minutes)
 jupyter notebook 04_nn_and_untuned_llm.ipynb  # Part 4: neural networks + LLMs with no training
+jupyter notebook 05_finetune_llama.ipynb      # Part 5: fine-tune Llama 3.2 3B (training needs a GPU, for example a free Colab T4)
+jupyter notebook 06_challengers.ipynb         # Part 5: the cheaper alternative, and the final comparison
 ```
 
 Every step records its row count in `funnel`, and every cleaning rule prints real examples of what it matched before it is applied.
@@ -86,6 +90,8 @@ Part 2 reads the curated dataset from Hugging Face, so it runs without Part 1's 
 Part 3 also reads the dataset from Hugging Face and needs no API key. On a Mac, XGBoost may need `brew install libomp`.
 
 Part 4 also reads the dataset from Hugging Face. Part A (the neural networks) needs PyTorch but no API key, and trains every network in about 2 minutes on a laptop CPU. Part B needs an `OPENAI_API_KEY` for gpt-4.1-nano (about 1 cent) and an `OPENROUTER_API_KEY` for the other LLMs (about $1.15 for the 100 products, mostly Claude Sonnet 4.5). Edit `OTHER_MODELS` in Step 13 to change or drop models.
+
+Part 5 trains on a free Colab T4 (17 minutes for 2,000 products, 81 minutes for all of them) and needs a Hugging Face token with access to [Llama 3.2 3B](https://huggingface.co/meta-llama/Llama-3.2-3B). The answers of both fine-tuned models are in [`results/part5_test_answers.json`](results/part5_test_answers.json), so you can check the final scores (Cells 18 and 19) without a GPU. The trained weights are private for now, so [`05b_exam_mac.py`](05b_exam_mac.py), the script that ran the final test on a Mac, needs your own weights. Notebook 06 needs an `OPENAI_API_KEY` and costs about 3 US cents.
 
 ## Part 2: Rewriting every product with an LLM
 
@@ -189,7 +195,7 @@ A classic model gets about half the categories right: not enough to trust as a f
 
 Notebook: [`04_nn_and_untuned_llm.ipynb`](04_nn_and_untuned_llm.ipynb)
 
-Week 6 Day 4 of the course moves from traditional ML to neural networks to LLMs. This part asks two questions on our 141 categories: does the course's neural network beat Part 3's 49.8%, and how good is an LLM with no training at all? The second number is the "before" for Day 5, which fine-tunes gpt-4.1-nano.
+Week 6 Day 4 of the course moves from traditional ML to neural networks to LLMs. This part asks two questions on our 141 categories: does the course's neural network beat Part 3's 49.8%, and how good is an LLM with no training at all? The second number was meant as the "before" for fine-tuning gpt-4.1-nano (Part 5 explains why that changed).
 
 **Setup:** the same 2,000-word bag of words as Part 3 (logistic regression refitted in this notebook reproduces 49.8% exactly), and the same training loop for every network (Adam, learning rate 0.001, batches of 64, best epoch on validation kept). Each network is scored once on the 2,497 test products.
 
@@ -231,7 +237,7 @@ Every LLM gets the same prompt: the 141 category names, plus a strict JSON schem
 | gpt-4.1-nano | 38% | 15% | 47% | $0.21 |
 
 - **Big LLMs with no training beat every trained model, by 16 to 21 points.** Their misses mostly stay in the right aisle; the bag-of-words models' misses mostly don't.
-- **gpt-4.1-nano, the model Day 5 fine-tunes, scored 38%**, below logistic regression. It filed League of Legends cosplay shoes under Shoes; this dataset files them under Costumes. That's a convention, not knowledge, and conventions are what fine-tuning should teach.
+- **gpt-4.1-nano, the model I planned to fine-tune, scored 38%**, below logistic regression. It filed League of Legends cosplay shoes under Shoes; this dataset files them under Costumes. That's a convention, not knowledge, and conventions are what fine-tuning should teach.
 - **Claude Sonnet 4.5's score is under review, not a verdict.** 42% right aisle, wrong shelf is three times anyone else's, which points at the strict schema rather than the model. A run without the schema is next.
 - With 100 products there's about ±10 points of noise. The run on all 2,497 test products comes next.
 
@@ -244,8 +250,56 @@ Every LLM gets the same prompt: the 141 category names, plus a strict JSON schem
 
 ### Next
 
-Day 5 fine-tunes gpt-4.1-nano on the training products. Can a small model that learns this catalogue's conventions close the gap from 38% to the 73% of a big model that only knows the world?
+Can a small model that learns this catalogue's conventions catch up with a big model that only knows the world? The plan was to fine-tune gpt-4.1-nano. OpenAI retired it in October 2026 and refused the job, so Part 5 uses an open model instead.
+
+## Part 5: Fine-tuning a small open LLM
+
+Notebooks: [`05_finetune_llama.ipynb`](05_finetune_llama.ipynb) and [`06_challengers.ipynb`](06_challengers.ipynb) · Script: [`05b_exam_mac.py`](05b_exam_mac.py)
+
+Big LLMs know the world but not this shop: they file cosplay shoes under Shoes, and this catalogue files them under Costumes. So this part teaches **Llama 3.2 3B** the shop's conventions from 20,027 products that are already filed, and then asks whether something much cheaper would have done the same.
+
+**Setup:** QLoRA. The model is loaded in 4-bit (6.43 GB becomes 2.20 GB) and stays frozen, and 18 million small LoRA weights next to it learn (0.57% of the total). Answers are limited to the 141 real category names by a token tree, so an invalid name is impossible. Every choice was made on validation products. The test set was used once.
+
+### Results
+
+![Every model on the final test](assets/part5_final_results.png)
+
+| Model (test set, 2,497 products) | Right category | Right aisle | Macro-F1 |
+|---|---|---|---|
+| Llama 3.2 3B, before training | 22.1% | 42.5% | 0.154 |
+| Best model from Part 4 (1 wide hidden layer) | 53.5% | | 0.444 |
+| Embeddings + logistic regression, 2,000 products | 55.4% | 69.4% | 0.379 |
+| Llama, fine-tuned on 2,000 products | 65.0% | 77.4% | 0.530 |
+| Embeddings + logistic regression, 20,027 products | 70.0% | 79.5% | 0.609 |
+| **Llama, fine-tuned on 20,027 products** | **76.3%** | **84.0%** | **0.693** |
+
+1. **Fine-tuning took the same model from 22.1% to 76.3%.** 2,000 examples already gave 65.0%. Ten times more data added another 11 points, and helped most in categories with fewer than 100 training examples (46% to 65%).
+2. **It beat the cheap alternative, and the gap is real:** 6.3 points ahead of embeddings plus logistic regression (95% range 4.7 to 7.9). With only 2,000 examples the lead was 9.5 points.
+3. **The cheap alternative is still very good.** It needs 9 seconds of training on a laptop and 3 US cents of embeddings. Llama needed 81 minutes on a GPU.
+4. **When both models give the same answer (75% of products), it's right 86% of the time.** A shop could file those automatically and send the rest to a person.
+
+### A training run can look healthy and learn nothing
+
+Before the real training I made Llama memorise 20 products, to prove the setup works. Then I ran it again with one number changed:
+
+| Learning rate | Loss | Exact answers |
+|---|---|---|
+| 0.0002 | 2.173 → 0.0001 | 20 of 20 |
+| 0.000002 (100 times smaller) | 2.796 → 1.703 | 0 of 20 |
+
+The second run's loss fell on every pass, with no error, and it got nothing right. A falling loss means the model is changing, not that it can do the job.
+
+### What I learned
+
+- **Ask what a cheaper method would score.** Without notebook 06, "22% to 76%" sounds like fine-tuning was the only way. The honest claim is about 6 more right answers per 100 products.
+- **500 validation products couldn't settle it.** The gap there was 3.6 points with about 4 points of noise. The 2,497 test products could.
+- **Check answers, not only the loss.** Every training run was scored on real products after each pass or half pass.
+- **Prove it's the same model before the final test.** Colab's free GPU time ran out, so the test ran on a MacBook. The script first had to repeat both Colab validation scores (64.0% and 75.4%), and it did, exactly.
+
+### Next
+
+A demo that shows Llama's answers before and after training, side by side. And the comparison that's still missing: Gemini 2.5 Flash scored 73% in Part 4, but only on 100 products, so it can't be ranked against these numbers yet.
 
 ## License and attribution
 
-Code: MIT. Dataset derived from [Shopify/product-catalogue](https://huggingface.co/datasets/Shopify/product-catalogue) (Apache-2.0); the derivative is released under Apache-2.0. Images from the source are not included.
+Code: MIT. Part 5 is built with Llama: Llama 3.2 is licensed under the Llama 3.2 Community License, Copyright © Meta Platforms, Inc. All Rights Reserved. Dataset derived from [Shopify/product-catalogue](https://huggingface.co/datasets/Shopify/product-catalogue) (Apache-2.0); the derivative is released under Apache-2.0. Images from the source are not included.
